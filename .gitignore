@@ -1,0 +1,6 @@
+originals/
+data/pool/
+data/train/
+data/val/
+runs/
+results/

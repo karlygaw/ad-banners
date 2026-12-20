@@ -1,0 +1,11 @@
+torch
+torchvision
+timm==1.0.11
+scikit-learn
+scipy
+grad-cam
+pandas
+numpy
+pillow
+pillow-heif
+matplotlib
