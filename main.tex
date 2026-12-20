@@ -1,0 +1,253 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[margin=0.95in]{geometry}
+\usepackage[font=small,labelfont=bf,labelsep=period,justification=justified,singlelinecheck=false]{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt,topsep=4pt,parsep=0pt}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\textfloatsep}{10pt}
+
+\title{\vspace{-1cm}\textbf{DSSC5113 Final Project (Option A)}\\[4pt]\large How Much Does an Ad Classifier Lose on Real Phone Photos?}
+\author{Karlygash Ussen, Deep learning course \\ Repository: \url{https://github.com/karlygaw/ad-banners}\\
+Demo-Gradio: \url{https://3eaa35f5f655bf46bd.gradio.live} \quad \\}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+\vspace{-0.6cm}
+
+\section{Question and Hypothesis}
+
+\textbf{Question:} How much macro-F1 does an image classifier lose when it moves from web images of advertising to my own phone photos of real advertising in Almaty, and can it tell when it is unsure?
+
+\textbf{Hypothesis} (written before the experiments, in the README):
+\begin{enumerate}
+    \item Macro-F1 drops clearly on phone photos;
+    \item Fine-tuned models lose less than models trained from scratch;
+    \item Temperature scaling lowers ECE;
+    \item Strong augmentation reduces the drop.
+\end{enumerate}
+
+The study has two runs. The \emph{earlier run} (Section~4) is the main comparison required by the task: ResNet-18 fine-tuned from ImageNet weights against ResNet-18 trained from scratch on the phone photos, with a small CNN, other fine-tuned models and augmentation experiments; it tests hypotheses (2) and (4). Because every model was poor on the phone photos, I made a \emph{second run} with models that use only the image, only the text on the banner (read by OCR), or both, plus a keyword rule without training. In each run the final model is selected by validation macro-F1 only.
+
+\section{Data}
+
+\textbf{Task:} Images are classified into 6 categories based on the main offer of the advertisement (Table~\ref{tab:classes}, examples in Figure~\ref{fig:ad_categories}).
+
+\begin{table}[!ht]
+\centering
+\caption{The six classes and the number of images in each split.}
+\label{tab:classes}
+\small
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Class & Content & Train & Val & Test \\
+\midrule
+\texttt{retail} & shops, malls, clothing, electronics & 81 & 20 & 45 \\
+\texttt{food\_drink} & restaurants, cafes, delivery, food, drinks & 170 & 42 & 31 \\
+\texttt{finance} & banks, loans, insurance, pawnshops & 69 & 17 & 20 \\
+\texttt{restricted} & betting, lottery, tobacco & 98 & 25 & 9 \\
+\texttt{other\_ads} & real estate, events, telecom, services, other & 41 & 10 & 68 \\
+\texttt{no\_ad} & street scenes and storefronts without an ad & 182 & 45 & 34 \\
+\midrule
+Total & & 641 & 159 & 207 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{ad_categories_examples.png}
+\caption{Random training (web) images of the six classes: \texttt{finance}, \texttt{food\_drink}, \texttt{no\_ad} (left half) and \texttt{other\_ads}, \texttt{restricted}, \texttt{retail} (right half). Most \texttt{no\_ad} and \texttt{other\_ads} images are wide street views, while \texttt{restricted} images are close-ups of banners.}
+\label{fig:ad_categories}
+\end{figure}
+
+\textbf{Test set:} 207 own phone photos, labeled by hand (24 detailed categories merged into 6 classes), pushed to GitHub before training and never changed; GPS metadata removed in the repository copy, originals kept offline (Figure~\ref{fig:phone}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{phone_examples.png}
+\caption{Random phone test photos with the hand label (top line) and the text read by OCR (second line). The photos are taken in winter, at dusk, indoors and at an angle, unlike the web images in Figure~\ref{fig:ad_categories}.}
+\label{fig:phone}
+\end{figure}
+
+\textbf{Train/val (80/20):} Web images from Google Images, Mapillary, dooh.ru, Roboflow, and my own search for betting ads. Exact duplicates (MD5) were removed; near-duplicates (same ad, same GPS point) form a group and stay in one split; test photos never come from training sources. Part of the training labels is automatic (CLIP zero-shot with confidence at least 0.5, checked by eye); this is a limitation.
+
+\textbf{Text:} For every image I read the text with EasyOCR (ru+en) and Tesseract (kaz+rus+eng) and merged the results. I also tried to label 762 uncertain web images with a keyword dictionary (kk/ru/en) applied to the OCR text, but the rule found at least two keywords for only 2 of them, so the training set practically did not change (train \texttt{other\_ads}: 40 $\to$ 41). The OCR text of the phone photos is longer and noisier than that of the web images (26.1 vs.\ 14.9 words per photo on average), which is a second domain shift.
+
+\section{Models, Loss and System}
+
+\textbf{Earlier run (main comparison).} \texttt{resnet18\_ft}: ResNet-18 (\texttt{timm}) with ImageNet weights, all layers fine-tuned (lr $3\cdot10^{-4}$); \texttt{resnet18\_scratch}: the same network with random weights (lr $10^{-3}$); \texttt{cnn\_scratch}: a small CNN from scratch (4 blocks of conv--BatchNorm--ReLU--MaxPool with 32, 64, 128, 256 channels, global average pooling, dropout 0.3, linear layer). Also fine-tuned EfficientNet-B0, ConvNeXt-Tiny, ViT-Small and MobileNetV3-Small, a linear probe of ResNet-18, and ResNet-18 with no, standard or strong augmentation and with label smoothing 0.1 (one change at a time). Training: input $224\times224$, cross-entropy (no label smoothing except \texttt{resnet18\_ft\_ls01}), AdamW (weight decay 0.01), cosine schedule, 15 epochs, balanced sampling, standard augmentation (random crop, color jitter), no horizontal flip, 3 seeds, best epoch by validation macro-F1.
+
+\textbf{Architectures of the second run} (image: \texttt{timm}, input $224\times224$; text: Hugging Face):
+\begin{itemize}
+    \item \texttt{vit\_small\_img}: ViT-Small/16 only (ImageNet-pretrained, fine-tuned);
+    \item \texttt{xlmr\_text}, \texttt{kaz\_text}: OCR text only, XLM-RoBERTa-base and Kaz-RoBERTa-Conversational;
+    \item \texttt{fusion\_xlmr}, \texttt{fusion\_kaz}: ViT-Small features and text features in one classification head, with modality dropout (25\% of samples lose the image or the text) and token dropout (15\% of OCR tokens);
+    \item \texttt{clip\_probe}: frozen CLIP ViT-B/32 image features and a logistic regression (regularization strength chosen on validation);
+    \item \texttt{kw\_rules}: no training; the class with the most keywords in the OCR text (no keywords $\to$ \texttt{no\_ad}), a free baseline.
+\end{itemize}
+
+\textbf{Loss} (second run)\textbf{:} Cross-entropy with label smoothing 0.1.
+
+\textbf{Training} (second run)\textbf{:} AdamW (weight decay 0.05), cosine schedule, 10--12 epochs with early stopping (patience 5), separate learning rates for the backbones and the head, balanced sampling of batches (rare classes drawn more often), the augmentation preset \texttt{phone}, no horizontal flip because ads contain text, model selected by best validation macro-F1, 3 seeds (1, 2, 3); \texttt{clip\_probe} and \texttt{kw\_rules} have 1 seed, and the logistic regression of \texttt{clip\_probe} uses balanced class weights. Every run is logged in \texttt{results\_v2/experiment\_log.csv} (second run) and \texttt{results/experiment\_log.csv} (earlier run).
+
+\textbf{System:} Four Colab notebooks (data and OCR, training, evaluation, demo). The Gradio demo takes uploaded, camera or pasted photos, finds banners and signs with a zero-shot detector (OWLv2), classifies every banner, blurs only banners of the class \texttt{restricted}, applies the temperature $T$ and the confidence threshold fitted on validation, and lets the user download the result (one photo or a zip for many photos). Because the final model uses images only, OCR is not run in the demo.
+
+\textbf{Demo link and how to use it.} Gradio demo: \url{https://3eaa35f5f655bf46bd.gradio.live/} (a temporary link that works only while the notebook \texttt{04\_demo.ipynb} is running; otherwise run the notebook and open the new link it prints). To use it: (1) upload a photo, take one with the camera or paste it from the clipboard; (2) press Submit; (3) the app marks the banners it finds, shows the class and the confidence of each banner and blurs the banners of the class \texttt{restricted}; (4) download the result.
+
+\textbf{Browser extension.} The project also has a Chrome extension, AdMind (beta, folder \texttt{extension/} in the repository), so the system can be used without Colab. To install it: open \texttt{chrome://extensions}, turn on Developer mode, press ``Load unpacked'' and choose the \texttt{extension/} folder. To use it: open a web page, click the AdMind icon and press ``Analyze current page''; the popup shows the detected category and the confidence, or ``No known technique detected'' if nothing is found.
+
+\section{Experiments and Results}
+
+\textbf{Earlier run: fine-tuned vs.\ from scratch.} Table~\ref{tab:main} reports the mean $\pm$ standard deviation over 3 seeds. Confidence intervals (CI) are computed via bootstrap over the phone photos (2000 resamples; in each resample the macro-F1 is averaged over the 3 seeds). Domain drop is validation F1 minus phone F1; in each bootstrap iteration, the validation and phone sets are resampled independently.
+
+\begin{table}[H]
+\centering
+\caption{Earlier run (ResNet-18 family and the best validation model), sorted by the role in the comparison. All models are near the bottom of the scale on phone photos.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & Val F1 & Phone F1 & Phone 95\% CI & Domain drop [95\% CI] \\
+\midrule
+\texttt{resnet18\_scratch} & $0.377 \pm 0.023$ & $0.066 \pm 0.030$ & [0.045, 0.086] & 0.311 [0.242, 0.373] \\
+\texttt{resnet18\_ft} & $0.574 \pm 0.014$ & $0.114 \pm 0.006$ & [0.082, 0.145] & 0.460 [0.381, 0.536] \\
+\texttt{cnn\_scratch} & $0.406 \pm 0.014$ & $0.102 \pm 0.013$ & [0.074, 0.127] & 0.305 [0.233, 0.373] \\
+\texttt{resnet18\_ft\_aug\_none} & $0.541 \pm 0.022$ & $0.101 \pm 0.014$ & [0.069, 0.133] & 0.440 [0.355, 0.522] \\
+\texttt{resnet18\_ft\_aug\_strong} & $0.523 \pm 0.015$ & $0.102 \pm 0.017$ & [0.075, 0.130] & 0.420 [0.343, 0.491] \\
+\texttt{vit\_small\_ft} (best val) & $0.631 \pm 0.035$ & $0.118 \pm 0.017$ & [0.089, 0.148] & 0.513 [0.433, 0.585] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Main comparison.} On the phone photos the fine-tuned \texttt{resnet18\_ft} (0.114) is better than \texttt{resnet18\_scratch} (0.066): the paired bootstrap difference is $+0.049$, 95\% CI [0.014, 0.082], which excludes 0, but the difference is small and both values are very low. The domain drop of the fine-tuned model is larger (0.460 versus 0.311) because its validation F1 is much higher (0.574 versus 0.377). Hypothesis (2) is therefore only partly supported: fine-tuning helps on phone photos but does not lose less. Strong augmentation gives a phone F1 of 0.102 against 0.114 with standard augmentation (overlapping intervals); its smaller drop (0.420) comes from a lower validation F1 (0.523), so hypothesis (4) is not supported. The other fine-tuned models reach 0.118--0.138 on phone photos.
+
+\textbf{Second run: image, text and rules.} Table~\ref{tab:results} uses the same protocol (mean $\pm$ standard deviation over 3 seeds, bootstrap CI, domain drop).
+
+\begin{table}[H]
+\centering
+\caption{Validation and phone results, sorted by phone F1. $\star$ = final model, selected by validation F1 only. \texttt{clip\_probe} and \texttt{kw\_rules} have one seed. Acc = accuracy on the phone photos.}
+\label{tab:results}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & Val F1 & Phone F1 & Phone 95\% CI & Acc & Domain drop [95\% CI] \\
+\midrule
+\texttt{kw\_rules} & 0.189 & 0.394 & [0.293, 0.473] & 0.353 & $-0.205$ [$-0.301$, $-0.087$] \\
+$\star$ \texttt{clip\_probe} & 0.822 & 0.189 & [0.146, 0.233] & 0.232 & 0.633 [0.538, 0.713] \\
+\texttt{xlmr\_text} & $0.421 \pm 0.039$ & $0.141 \pm 0.014$ & [0.104, 0.177] & 0.201 & 0.280 [0.202, 0.350] \\
+\texttt{kaz\_text} & $0.359 \pm 0.010$ & $0.136 \pm 0.006$ & [0.095, 0.176] & 0.135 & 0.223 [0.146, 0.293] \\
+\texttt{fusion\_xlmr} & $0.585 \pm 0.028$ & $0.120 \pm 0.029$ & [0.088, 0.149] & 0.182 & 0.466 [0.373, 0.540] \\
+\texttt{vit\_small\_img} & $0.559 \pm 0.013$ & $0.104 \pm 0.008$ & [0.075, 0.134] & 0.148 & 0.455 [0.371, 0.527] \\
+\texttt{fusion\_kaz} & $0.563 \pm 0.021$ & $0.098 \pm 0.011$ & [0.068, 0.128] & 0.143 & 0.465 [0.380, 0.539] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Main result.} The model with the best validation F1 is \texttt{clip\_probe} (0.822), so it is the final model. On the phone photos its macro-F1 is 0.189 [0.146, 0.233] and its accuracy is 0.232, below the 0.33 of the majority-class rule. Its domain drop, 0.633 [0.538, 0.713], is the largest of all models. Paired bootstrap on the phone photos: \texttt{clip\_probe} is better than \texttt{vit\_small\_img} ($+0.085$, CI [0.034, 0.137]), \texttt{fusion\_xlmr} ($+0.069$, [0.021, 0.119]) and \texttt{fusion\_kaz} ($+0.091$, [0.045, 0.139]); the difference to \texttt{xlmr\_text} ($+0.048$, [$-0.004$, 0.101]) and \texttt{kaz\_text} ($+0.053$, [$-0.002$, 0.109]) includes 0.
+
+The keyword rule without any training is better than \texttt{clip\_probe} by $0.205$ (CI [0.095, 0.303]). It has the lowest validation F1 (0.189) and would never be selected on validation, so this is an observation made after selection, not a model choice. Adding text to the image did not help: \texttt{fusion\_xlmr} (0.120) and \texttt{vit\_small\_img} (0.104) have overlapping intervals. Text-only models lose less (drop 0.22--0.28) mainly because their validation F1 is lower.
+
+Hypothesis (1) is confirmed strongly (in both runs every trained model has a drop of 0.22--0.63), (2) is partly supported and (4) is not supported (earlier run), and (3) is not supported (next section). Validation F1 is the maximum over epochs, so it is slightly optimistic and the drop may be somewhat overestimated. The very high validation F1 of \texttt{clip\_probe} is probably partly an artifact: part of the training and validation labels was made by CLIP zero-shot, so CLIP features agree with these labels more than with my hand labels on phone photos.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{curves.png}
+\caption{Training curves (seed 1). Train loss goes down to about 1.0 while validation loss stays above 1.2; validation F1 stops growing at 0.55--0.56 after 5--7 epochs.}
+\label{fig:curves}
+\end{figure}
+
+\section{Calibration and Selective Prediction}
+
+Temperature $T$ was fitted on validation logits only (final model: $T = 0.88$). ECE on the phone photos is 0.446 before and 0.478 after temperature scaling, so hypothesis (3) is not supported: $T<1$ makes the model more confident, which is right for validation but wrong under the shift, where the model is already overconfident (Figure~\ref{fig:reliability}). In every confidence bin the accuracy on phone photos is below 0.4.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{reliability.png}
+\caption{Reliability diagram of the final model on phone photos, before and after temperature scaling (bars below the dashed line mean overconfidence).}
+\label{fig:reliability}
+\end{figure}
+
+Selective prediction with the threshold 0.67 chosen on validation (lowest threshold with validation accuracy at least 0.90 and coverage at least 20\%): on the phone photos, the model answers 56.5\% of the photos with accuracy only 27.4\% (23.2\% without a threshold). Accuracy reaches 0.5 only for the 10\% most confident answers (Figure~\ref{fig:coverage}), a very small and unstable group. Confidence does not separate correct from wrong answers under the shift, so the model cannot reliably tell when it is unsure.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.45\linewidth]{coverage.png}
+\caption{Coverage versus accuracy on phone photos (photos sorted by confidence of the final model).}
+\label{fig:coverage}
+\end{figure}
+
+\section{Error Analysis}
+
+Table~\ref{tab:perclass} and Figure~\ref{fig:confusion} show the results of the final model (\texttt{clip\_probe}) per class on the phone photos.
+
+\begin{table}[!ht]
+\centering
+\caption{Per-class results of the final model on the phone photos.}
+\label{tab:perclass}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Class & Precision & Recall & F1 & Support \\
+\midrule
+\texttt{finance} & 0.00 & 0.00 & 0.00 & 20 \\
+\texttt{food\_drink} & 0.43 & 0.39 & 0.41 & 31 \\
+\texttt{no\_ad} & 0.25 & 0.09 & 0.13 & 34 \\
+\texttt{other\_ads} & 0.00 & 0.00 & 0.00 & 68 \\
+\texttt{restricted} & 0.06 & 0.67 & 0.11 & 9 \\
+\texttt{retail} & 0.41 & 0.60 & 0.49 & 45 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.5\linewidth]{confusion.png}
+\caption{Confusion matrix of the final model on the 207 phone photos.}
+\label{fig:confusion}
+\end{figure}
+
+The model predicts \texttt{restricted} for 100 of 207 photos, although only 9 photos are restricted (precision 0.06), and it never predicts \texttt{other\_ads}: all 68 such photos go to other classes, 40 of them to \texttt{restricted} and 19 to \texttt{retail}. This is consistent with shortcut learning of the image source: the betting training photos are close-up pictures of banners from other countries, while most other training images are wide street views (Figure~\ref{fig:ad_categories}), so scale and framing may separate the classes in training but not in my photos. A second reason is class balance: \texttt{other\_ads} is the largest class in the test set (68 photos) but the smallest in training (41 images).
+
+\textbf{Failure gallery} (12 most confident errors, Figure~\ref{fig:errors}, \texttt{results\_v2/failure\_causes.csv}): 9 of the 12 errors are predicted as \texttt{restricted} and 3 as \texttt{retail}; confidence is 95--100\%. Causes: light [4], angle [1], background [5], look-alike class [2], label error [0]. An example of a look-alike error is an arcade-style kiosk, which looks like a gambling machine. Further causes: the class \texttt{restricted} in the test set is lottery and tobacco, but betting only in training; \texttt{finance} has few training images; some training labels are automatic; OCR on phone photos is often noise (for example, the text of the first error is \emph{``ia ite am''}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\linewidth]{errors.png}
+\caption{The 12 most confident errors of the final model on phone photos (true class, predicted class, confidence, and the OCR text).}
+\label{fig:errors}
+\end{figure}
+
+\section{Negative Result}
+
+Reading the text on the banner did not fix the shift. Fusion of image and text is not better than the image alone (0.120 and 0.098 versus 0.104), and the best trained model (0.189) is far below a keyword rule that needs no training (0.394). A likely reason is that the OCR on phone photos is noisy, the training set is small, and the models learn the source of the image instead of the content of the advertisement. In the earlier run, bigger fine-tuned models and strong augmentation did not help either: all models stay at a phone macro-F1 of 0.07--0.14.
+
+\section{Limitations and Next Steps}
+
+Key limitations include small and noisy training data, the class \texttt{restricted} having only 9 test photos (very noisy metric), partly automatic training labels (and CLIP-made labels favor the CLIP model on validation), noisy OCR, and one test set from one city and one season (winter). The test set was never used for model selection. The earlier run already showed poor results on phone photos, and the text models and CLIP were added after I saw this, so the design of the second run was influenced by the phone results; the validation and test sets did not change, and the final model was chosen on validation only.
+
+A next step would be to collect training photos in the same style as the phone photos, from one kind of source for all classes, and many more \texttt{finance} and \texttt{other\_ads} examples; to use an OCR keyword rule as a feature of the classifier instead of a separate baseline; and to fit the temperature on a small set of phone photos kept apart from the test set.
+
+\section*{AI-Use Statement}
+
+I used ChatGPT, Gemini, Claude (chat) to explain concepts, suggest and review code , debug errors, and draft the report and slides. The use of AI for this project was allowed by the instructor. I ran all experiments myself, labeled the test set by hand, and I checked the code and every number in this report and can explain them.
+
+\end{document}
